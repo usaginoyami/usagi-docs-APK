@@ -1,0 +1,199 @@
+package com.usaginoyami.docs
+
+import android.net.Uri
+import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.usaginoyami.theme.LocalUsagiPalette
+import com.usaginoyami.theme.UsagiChip
+import com.usaginoyami.theme.UsagiColors
+import java.time.Instant
+import java.time.ZoneId
+
+@Composable
+fun DocsApp(vm: DocsViewModel, onPick: () -> Unit, onCyclePalette: () -> Unit) {
+    val opened = vm.opened
+    BackHandler(enabled = opened != null) { vm.close() }
+
+    Box(Modifier.fillMaxSize().background(UsagiColors.Background)) {
+        when (opened) {
+            is Opened.Text -> TextReader(opened, onBack = vm::close)
+            is Opened.Pdf -> PdfReader(opened, onBack = vm::close)
+            null -> Home(vm, onPick, onCyclePalette)
+        }
+        if (vm.loading) {
+            Box(Modifier.fillMaxSize().background(UsagiColors.Background.copy(alpha = 0.7f)), contentAlignment = Alignment.Center) {
+                Text("Abrindo…", color = UsagiColors.Silver, fontSize = 18.sp, fontWeight = FontWeight.Bold)
+            }
+        }
+        vm.error?.let { message ->
+            val palette = LocalUsagiPalette.current
+            Box(Modifier.fillMaxSize().background(UsagiColors.Background.copy(alpha = 0.8f)).clickable { vm.dismissError() }, contentAlignment = Alignment.Center) {
+                Column(
+                    Modifier
+                        .padding(28.dp)
+                        .clip(RoundedCornerShape(16.dp))
+                        .background(UsagiColors.Surface)
+                        .border(1.dp, palette.accent, RoundedCornerShape(16.dp))
+                        .padding(20.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(14.dp),
+                ) {
+                    Text(message, color = UsagiColors.Silver, fontSize = 15.sp, textAlign = TextAlign.Center)
+                    UsagiChip("OK", { vm.dismissError() })
+                }
+            }
+        }
+    }
+}
+
+private fun emojiFor(kind: DocKind) = when (kind) {
+    DocKind.PDF -> "📕"
+    DocKind.DOC, DocKind.DOCX, DocKind.ODT, DocKind.RTF -> "📘"
+    DocKind.HTML -> "🌐"
+    else -> "📄"
+}
+
+@Composable
+private fun Home(vm: DocsViewModel, onPick: () -> Unit, onCyclePalette: () -> Unit) {
+    val recents = vm.recents.items
+    Column(Modifier.fillMaxSize().statusBarsPadding()) {
+        Row(Modifier.fillMaxWidth().padding(start = 16.dp, end = 8.dp, top = 6.dp, bottom = 2.dp), verticalAlignment = Alignment.CenterVertically) {
+            Image(
+                painter = painterResource(R.drawable.mascote_usaginoyami),
+                contentDescription = null,
+                modifier = Modifier.size(34.dp).clip(CircleShape),
+                contentScale = ContentScale.Crop,
+            )
+            Text(
+                "Usagi Docs",
+                color = UsagiColors.Silver,
+                fontSize = 22.sp,
+                fontWeight = FontWeight.Bold,
+                modifier = Modifier.weight(1f).padding(start = 10.dp),
+            )
+            Text(
+                "🎨",
+                fontSize = 20.sp,
+                modifier = Modifier.clip(RoundedCornerShape(10.dp)).clickable(onClick = onCyclePalette).padding(horizontal = 12.dp, vertical = 8.dp),
+            )
+        }
+        Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            UsagiChip("ABRIR ARQUIVO", onPick)
+            Text(
+                "PDF, DOCX, DOC, ODT, RTF, TXT, HTML, MD, CSV, JSON… Também funciona em “Abrir com” nos outros apps.",
+                color = UsagiColors.Silver.copy(alpha = 0.6f),
+                fontSize = 12.sp,
+            )
+        }
+        if (recents.isEmpty()) {
+            Box(Modifier.fillMaxSize().padding(32.dp), contentAlignment = Alignment.Center) {
+                Text("Os arquivos que você abrir aparecem aqui.", color = UsagiColors.Silver.copy(alpha = 0.7f), fontSize = 15.sp, textAlign = TextAlign.Center)
+            }
+        } else {
+            Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                Text("Recentes", color = LocalUsagiPalette.current.glow, fontSize = 14.sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
+                Text(
+                    "LIMPAR",
+                    color = UsagiColors.Silver.copy(alpha = 0.6f),
+                    fontSize = 12.sp,
+                    modifier = Modifier.clickable { vm.recents.clear() }.padding(8.dp),
+                )
+            }
+            LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 24.dp)) {
+                items(recents, key = { it.uri }) { doc ->
+                    Row(
+                        Modifier
+                            .fillMaxWidth()
+                            .clickable { vm.open(Uri.parse(doc.uri)) }
+                            .padding(horizontal = 16.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(emojiFor(doc.kind), fontSize = 26.sp)
+                        Column(Modifier.weight(1f).padding(horizontal = 12.dp)) {
+                            Text(doc.name, color = UsagiColors.Silver, fontSize = 15.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Text(
+                                formatWhen(doc.openedMs),
+                                color = UsagiColors.Silver.copy(alpha = 0.55f),
+                                fontSize = 12.sp,
+                            )
+                        }
+                        Text(
+                            "✕",
+                            color = UsagiColors.Silver.copy(alpha = 0.6f),
+                            fontSize = 16.sp,
+                            modifier = Modifier.clickable { vm.recents.remove(doc.uri) }.padding(10.dp),
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+private fun formatWhen(ms: Long): String {
+    val t = Instant.ofEpochMilli(ms).atZone(ZoneId.systemDefault())
+    val today = java.time.LocalDate.now()
+    val day = t.toLocalDate()
+    val time = String.format(java.util.Locale.ROOT, "%02d:%02d", t.hour, t.minute)
+    return when {
+        day == today -> "Hoje, $time"
+        day == today.minusDays(1) -> "Ontem, $time"
+        else -> String.format(java.util.Locale.ROOT, "%02d/%02d/%d", day.dayOfMonth, day.monthValue, day.year)
+    }
+}
+
+/** Barra de cima dos leitores. */
+@Composable
+fun ReaderBar(title: String, onBack: () -> Unit, tint: androidx.compose.ui.graphics.Color, content: @Composable () -> Unit) {
+    Row(Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 2.dp), verticalAlignment = Alignment.CenterVertically) {
+        BarText("←", tint, onBack)
+        Text(title, color = tint, fontSize = 17.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+        content()
+    }
+}
+
+@Composable
+fun BarText(label: String, tint: androidx.compose.ui.graphics.Color, onClick: () -> Unit) {
+    Text(
+        label,
+        color = tint,
+        fontSize = 19.sp,
+        modifier = Modifier.clip(RoundedCornerShape(10.dp)).clickable(onClick = onClick).padding(horizontal = 11.dp, vertical = 8.dp),
+    )
+}
+
+@Composable
+fun Hint(text: String) {
+    Box(Modifier.fillMaxSize().padding(32.dp), contentAlignment = Alignment.Center) {
+        Text(text, color = UsagiColors.Silver.copy(alpha = 0.75f), fontSize = 15.sp, textAlign = TextAlign.Center)
+    }
+}
