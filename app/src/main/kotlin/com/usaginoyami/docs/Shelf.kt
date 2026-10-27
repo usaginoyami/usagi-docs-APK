@@ -1,11 +1,16 @@
 package com.usaginoyami.docs
 
 import java.io.File
+import java.text.Normalizer
 import java.util.Locale
 
 /** Abas da prateleira. */
 enum class ShelfTab(val label: String) {
-    ALL("Tudo"), PDF("PDF"), TEXT("Textos"), SHEET("Planilhas"), BOOK("Livros")
+    FAV("⭐ Favoritos"), ALL("Tudo"), PDF("PDF"), TEXT("Textos"), SHEET("Planilhas"), BOOK("Livros")
+}
+
+enum class ShelfSort(val label: String) {
+    DATE("Mais novos"), NAME("A–Z"), SIZE("Maiores")
 }
 
 data class ShelfDoc(val path: String, val name: String, val tab: ShelfTab, val size: Long, val modifiedMs: Long)
@@ -55,8 +60,28 @@ object Shelf {
         return found.sortedByDescending { it.modifiedMs }.take(max)
     }
 
-    fun filter(list: List<ShelfDoc>, tab: ShelfTab): List<ShelfDoc> =
-        if (tab == ShelfTab.ALL) list else list.filter { it.tab == tab }
+    /** Documentos da aba. Na aba FAV só entram os caminhos de [favorites]. */
+    fun filter(list: List<ShelfDoc>, tab: ShelfTab, favorites: Set<String> = emptySet()): List<ShelfDoc> = when (tab) {
+        ShelfTab.ALL -> list
+        ShelfTab.FAV -> list.filter { it.path in favorites }
+        else -> list.filter { it.tab == tab }
+    }
+
+    /** Minúsculas e sem acento, para a busca. */
+    fun normalize(text: String): String =
+        Normalizer.normalize(text, Normalizer.Form.NFD).replace(Regex("\\p{M}+"), "").lowercase(Locale.ROOT)
+
+    /** Aba + busca por nome (ignora acento e maiúscula) + ordem. */
+    fun arrange(list: List<ShelfDoc>, tab: ShelfTab, query: String, sort: ShelfSort, favorites: Set<String>): List<ShelfDoc> {
+        var r = filter(list, tab, favorites)
+        val q = normalize(query.trim())
+        if (q.isNotEmpty()) r = r.filter { normalize(it.name).contains(q) }
+        return when (sort) {
+            ShelfSort.DATE -> r.sortedByDescending { it.modifiedMs }
+            ShelfSort.NAME -> r.sortedBy { normalize(it.name) }
+            ShelfSort.SIZE -> r.sortedByDescending { it.size }
+        }
+    }
 
     fun sizeLabel(bytes: Long): String = when {
         bytes < 1024 -> "$bytes B"

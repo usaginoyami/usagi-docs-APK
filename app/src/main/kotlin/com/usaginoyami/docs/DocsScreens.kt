@@ -5,7 +5,10 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -13,6 +16,7 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -26,6 +30,9 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -33,8 +40,12 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -99,6 +110,7 @@ private fun emojiFor(tab: ShelfTab) = when (tab) {
     ShelfTab.SHEET -> "📊"
     ShelfTab.BOOK -> "📗"
     ShelfTab.ALL -> "📄"
+    ShelfTab.FAV -> "⭐"
 }
 
 @Composable
@@ -138,7 +150,7 @@ private fun Home(vm: DocsViewModel, onPick: () -> Unit, onCyclePalette: () -> Un
         }
 
         val labels = listOf("Recentes") + ShelfTab.values().map { t ->
-            if (!vm.shelfAccess) t.label else "${t.label} ${Shelf.filter(vm.shelf, t).size}"
+            if (!vm.shelfAccess) t.label else "${t.label} ${Shelf.filter(vm.shelf, t, vm.favorites.items).size}"
         }
         LazyRow(contentPadding = PaddingValues(horizontal = 12.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             items(labels.size) { i ->
@@ -235,46 +247,123 @@ private fun ShelfGrid(vm: DocsViewModel, tab: ShelfTab, onAskAccess: () -> Unit)
         }
         return
     }
-    val docs = Shelf.filter(vm.shelf, tab)
+    var query by rememberSaveable { mutableStateOf("") }
+    var sortIndex by rememberSaveable { mutableIntStateOf(0) }
+    val sort = ShelfSort.values()[sortIndex]
+    val favorites = vm.favorites.items
+
+    // Busca + ordenação
+    Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+        val shape = RoundedCornerShape(50)
+        Row(
+            Modifier
+                .weight(1f)
+                .clip(shape)
+                .background(UsagiColors.Surface)
+                .border(1.dp, palette.accent.copy(alpha = 0.45f), shape)
+                .padding(horizontal = 14.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text("🔍", fontSize = 14.sp)
+            Box(Modifier.weight(1f).padding(start = 8.dp)) {
+                if (query.isEmpty()) Text("Buscar pelo nome", color = UsagiColors.Silver.copy(alpha = 0.45f), fontSize = 14.sp)
+                BasicTextField(
+                    value = query,
+                    onValueChange = { query = it },
+                    singleLine = true,
+                    textStyle = TextStyle(color = UsagiColors.Silver, fontSize = 14.sp),
+                    cursorBrush = SolidColor(palette.glow),
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
+            if (query.isNotEmpty()) {
+                Text("✕", color = UsagiColors.Silver.copy(alpha = 0.6f), fontSize = 14.sp, modifier = Modifier.clickable { query = "" }.padding(start = 8.dp))
+            }
+        }
+        UsagiChip(
+            sort.label,
+            { sortIndex = (sortIndex + 1) % ShelfSort.values().size },
+            modifier = Modifier.padding(start = 8.dp),
+        )
+    }
+
+    val docs = Shelf.arrange(vm.shelf, tab, query, sort, favorites)
     if (docs.isEmpty()) {
-        Hint(if (vm.shelfScanning) "Procurando documentos…" else "Nenhum documento encontrado nesta aba.")
+        Hint(
+            when {
+                vm.shelfScanning && vm.shelf.isEmpty() -> "Procurando documentos…"
+                query.isNotBlank() -> "Nada encontrado para “${query.trim()}”."
+                tab == ShelfTab.FAV -> "Segure um documento para fixar aqui."
+                else -> "Nenhum documento encontrado nesta aba."
+            },
+        )
         return
     }
     LazyVerticalGrid(
         columns = GridCells.Fixed(3),
         modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(start = 12.dp, end = 12.dp, top = 10.dp, bottom = 24.dp),
+        contentPadding = PaddingValues(start = 12.dp, end = 12.dp, top = 4.dp, bottom = 24.dp),
         horizontalArrangement = Arrangement.spacedBy(10.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
         gridItems(docs, key = { it.path }) { doc ->
-            val shape = RoundedCornerShape(14.dp)
-            Column(
-                Modifier
-                    .clip(shape)
-                    .background(UsagiColors.Surface)
-                    .border(1.dp, palette.accent.copy(alpha = 0.45f), shape)
-                    .clickable { vm.openFile(doc.path) }
-                    .padding(10.dp),
-                horizontalAlignment = Alignment.CenterHorizontally,
-            ) {
-                Text(emojiFor(doc.tab), fontSize = 32.sp)
-                Text(
-                    doc.name,
-                    color = UsagiColors.Silver,
-                    fontSize = 12.sp,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis,
-                    textAlign = TextAlign.Center,
-                    modifier = Modifier.padding(top = 6.dp),
+            ShelfCard(doc, favorite = doc.path in favorites, onOpen = { vm.openFile(doc.path) }, onToggleFavorite = { vm.favorites.toggle(doc.path) })
+        }
+    }
+}
+
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun ShelfCard(doc: ShelfDoc, favorite: Boolean, onOpen: () -> Unit, onToggleFavorite: () -> Unit) {
+    val palette = LocalUsagiPalette.current
+    val shape = RoundedCornerShape(14.dp)
+    Column(
+        Modifier
+            .clip(shape)
+            .background(UsagiColors.Surface)
+            .border(1.dp, if (favorite) palette.glow else palette.accent.copy(alpha = 0.45f), shape)
+            .combinedClickable(onClick = onOpen, onLongClick = onToggleFavorite)
+            .padding(8.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        Box(Modifier.fillMaxWidth().height(104.dp), contentAlignment = Alignment.Center) {
+            val context = LocalContext.current.applicationContext
+            val thumb = if (doc.tab == ShelfTab.PDF) {
+                produceState<androidx.compose.ui.graphics.ImageBitmap?>(null, doc.path, doc.modifiedMs) {
+                    value = PdfThumbs.load(context, doc.path, doc.modifiedMs)?.asImageBitmap()
+                }.value
+            } else {
+                null
+            }
+            if (thumb != null) {
+                Image(
+                    bitmap = thumb,
+                    contentDescription = null,
+                    modifier = Modifier.fillMaxSize().clip(RoundedCornerShape(8.dp)),
+                    contentScale = ContentScale.Crop,
+                    alignment = Alignment.TopCenter,
                 )
-                Text(
-                    Shelf.sizeLabel(doc.size),
-                    color = UsagiColors.Silver.copy(alpha = 0.5f),
-                    fontSize = 11.sp,
-                )
+            } else {
+                Text(emojiFor(doc.tab), fontSize = 34.sp)
+            }
+            if (favorite) {
+                Text("⭐", fontSize = 14.sp, modifier = Modifier.align(Alignment.TopEnd).padding(2.dp))
             }
         }
+        Text(
+            doc.name,
+            color = UsagiColors.Silver,
+            fontSize = 12.sp,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis,
+            textAlign = TextAlign.Center,
+            modifier = Modifier.padding(top = 6.dp),
+        )
+        Text(
+            Shelf.sizeLabel(doc.size),
+            color = UsagiColors.Silver.copy(alpha = 0.5f),
+            fontSize = 11.sp,
+        )
     }
 }
 

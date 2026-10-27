@@ -34,6 +34,7 @@ class DocsViewModel(app: Application) : AndroidViewModel(app) {
 
     val recents = RecentStore(app)
     val progress = ProgressStore(app)
+    val favorites = FavoriteStore(app)
 
     var opened by mutableStateOf<Opened?>(null)
         private set

@@ -51,3 +51,21 @@ class RecentStore(context: Context) {
         prefs.edit().putString("recents", RecentLogic.encode(next)).apply()
     }
 }
+
+/** Documentos fixados na prateleira (guardados pelo caminho do arquivo). */
+class FavoriteStore(context: Context) {
+    private val prefs = context.applicationContext.getSharedPreferences("usagi_docs", Context.MODE_PRIVATE)
+
+    var items by mutableStateOf<Set<String>>(emptySet())
+        private set
+
+    init {
+        items = prefs.getStringSet("favorites", emptySet()).orEmpty().toSet()
+    }
+
+    fun toggle(path: String) {
+        val next = if (path in items) items - path else items + path
+        items = next
+        prefs.edit().putStringSet("favorites", next).apply()
+    }
+}
