@@ -9,7 +9,7 @@ import java.text.Normalizer
 import java.util.zip.ZipInputStream
 
 /** Tipos de documento que o app sabe abrir. */
-enum class DocKind { TEXT, DOCX, ODT, RTF, HTML, DOC, PDF, UNKNOWN }
+enum class DocKind { TEXT, DOCX, ODT, RTF, HTML, DOC, PDF, SHEET, EPUB, UNKNOWN }
 
 /** Erro com mensagem pronta para mostrar na tela. */
 class DocException(message: String) : Exception(message)
@@ -17,11 +17,17 @@ class DocException(message: String) : Exception(message)
 /** Linhas que começam com este caractere são títulos (a tela mostra maiores e em negrito). */
 const val HEADING_MARK = '\u0001'
 
+/** Linhas que começam com este caractere são uma imagem: o resto da linha é o número dela na lista de imagens. */
+const val IMAGE_MARK = '\u0002'
+
+/** Texto de um documento mais as imagens que aparecem no meio dele (marcadas por [IMAGE_MARK]). */
+class Rich(val text: String, val images: List<ByteArray>)
+
 /** Extração de texto de documentos, em Kotlin puro (testável na JVM e sem bibliotecas externas). */
 object DocParsers {
 
     private val textExt = setOf(
-        "txt", "log", "md", "markdown", "csv", "tsv", "json", "xml", "ini", "conf", "cfg", "yaml", "yml", "srt", "vtt",
+        "txt", "log", "md", "markdown", "json", "xml", "ini", "conf", "cfg", "yaml", "yml", "srt", "vtt",
         "tex", "java", "kt", "kts", "py", "js", "ts", "css", "sh", "bat", "properties", "gradle", "sql", "c", "h", "cpp", "cs", "php", "rb", "go", "rs", "lua",
     )
 
@@ -34,10 +40,15 @@ object DocParsers {
             "html", "htm", "xhtml" -> return DocKind.HTML
             "doc", "dot" -> return DocKind.DOC
             "pdf" -> return DocKind.PDF
+            "xlsx", "xlsm", "xltx", "ods", "csv", "tsv" -> return DocKind.SHEET
+            "epub" -> return DocKind.EPUB
         }
         if (ext in textExt) return DocKind.TEXT
         val m = mime.orEmpty().lowercase()
         return when {
+            m.contains("spreadsheetml") || m == "application/vnd.oasis.opendocument.spreadsheet" || m == "text/csv" ||
+                m == "text/comma-separated-values" || m == "text/tab-separated-values" -> DocKind.SHEET
+            m == "application/epub+zip" -> DocKind.EPUB
             m == "application/pdf" -> DocKind.PDF
             m == "application/msword" -> DocKind.DOC
             m.contains("wordprocessingml") -> DocKind.DOCX
@@ -60,9 +71,22 @@ object DocParsers {
             DocKind.RTF -> rtf(decodeText(bytes))
             DocKind.HTML -> html(decodeText(bytes))
             DocKind.DOC -> DocBinary.extract(bytes)
-            DocKind.PDF, DocKind.UNKNOWN -> throw DocException("Formato não suportado para texto.")
+            DocKind.EPUB -> Epub.extract(bytes, null)
+            DocKind.PDF, DocKind.SHEET, DocKind.UNKNOWN -> throw DocException("Formato não suportado para texto.")
         }
         return tidy(raw)
+    }
+
+    /** Como [extract], mas DOCX, ODT e EPUB trazem também as imagens, no lugar onde aparecem no texto. */
+    fun extractRich(kind: DocKind, bytes: ByteArray, name: String): Rich {
+        val sink = ImageSink()
+        val raw = when (kind) {
+            DocKind.DOCX -> docx(bytes, sink)
+            DocKind.ODT -> odt(bytes, sink)
+            DocKind.EPUB -> Epub.extract(bytes, sink)
+            else -> return Rich(extract(kind, bytes, name), emptyList())
+        }
+        return Rich(tidy(raw), sink.images)
     }
 
     // ---------- texto simples ----------
@@ -114,7 +138,7 @@ object DocParsers {
 
     // ---------- XML (docx e odt) ----------
 
-    private class Tag(val name: String, val closing: Boolean, val selfClosing: Boolean, val raw: String) {
+    internal class Tag(val name: String, val closing: Boolean, val selfClosing: Boolean, val raw: String) {
         fun attr(key: String): String? {
             val m = Regex("""(?:^|\s)${Regex.escape(key)}\s*=\s*("([^"]*)"|'([^']*)')""").find(raw) ?: return null
             return m.groupValues[2].ifEmpty { m.groupValues[3] }
@@ -122,7 +146,7 @@ object DocParsers {
     }
 
     /** Leitor de tags minimalista: suficiente para docx/odt/html e igual em Android e JVM. */
-    private fun scan(xml: String, lower: Boolean, onTag: (Tag) -> Unit, onText: (String) -> Unit) {
+    internal fun scan(xml: String, lower: Boolean, onTag: (Tag) -> Unit, onText: (String) -> Unit) {
         var i = 0
         val n = xml.length
         while (i < n) {
@@ -209,6 +233,49 @@ object DocParsers {
 
     private fun cp(code: Int): String = if (code in 1..0x10FFFF) String(Character.toChars(code)) else ""
 
+    /** Lê as entradas do zip aceitas por [wanted]; ignora as maiores que [maxEntry] bytes. */
+    internal fun zipEntries(bytes: ByteArray, maxEntry: Int = 40_000_000, wanted: (String) -> Boolean): Map<String, ByteArray> {
+        val out = LinkedHashMap<String, ByteArray>()
+        ZipInputStream(ByteArrayInputStream(bytes)).use { zip ->
+            while (true) {
+                val entry = zip.nextEntry ?: break
+                if (entry.isDirectory || !wanted(entry.name)) continue
+                val buf = java.io.ByteArrayOutputStream()
+                val chunk = ByteArray(64 * 1024)
+                var total = 0
+                var tooBig = false
+                while (true) {
+                    val n = zip.read(chunk)
+                    if (n < 0) break
+                    total += n
+                    if (total > maxEntry) { tooBig = true; break }
+                    buf.write(chunk, 0, n)
+                }
+                if (!tooBig) out[entry.name] = buf.toByteArray()
+            }
+        }
+        return out
+    }
+
+    internal fun isImageName(name: String): Boolean =
+        name.substringAfterLast('.', "").lowercase() in setOf("png", "jpg", "jpeg", "gif", "bmp", "webp")
+
+    /** Caminho [target] visto a partir da pasta [baseDir] ("word/" + "../media/a.png" → "media/a.png"). */
+    internal fun resolvePath(baseDir: String, target: String): String {
+        val clean = target.substringBefore('#').substringBefore('?')
+        val decoded = try { java.net.URLDecoder.decode(clean.replace("+", "%2B"), "UTF-8") } catch (e: Exception) { clean }
+        val parts = ArrayList<String>()
+        val full = if (decoded.startsWith("/")) decoded.drop(1) else baseDir + decoded
+        for (p in full.split('/')) {
+            when (p) {
+                "", "." -> {}
+                ".." -> if (parts.isNotEmpty()) parts.removeAt(parts.lastIndex)
+                else -> parts += p
+            }
+        }
+        return parts.joinToString("/")
+    }
+
     private fun zipEntry(bytes: ByteArray, wanted: String): String? {
         ZipInputStream(ByteArrayInputStream(bytes)).use { zip ->
             while (true) {
@@ -220,12 +287,42 @@ object DocParsers {
 
     // ---------- DOCX ----------
 
-    fun docx(bytes: ByteArray): String {
-        val xml = try {
-            zipEntry(bytes, "word/document.xml")
+    internal fun docx(bytes: ByteArray, sink: ImageSink? = null): String {
+        val files = try {
+            zipEntries(bytes) { it == "word/document.xml" || it == "word/_rels/document.xml.rels" || (sink != null && it.startsWith("word/") && isImageName(it)) }
         } catch (e: Exception) {
-            null
-        } ?: throw DocException("Este arquivo não parece um .docx válido.")
+            emptyMap()
+        }
+        val xml = files["word/document.xml"]?.let { String(it, Charsets.UTF_8) }
+            ?: throw DocException("Este arquivo não parece um .docx válido.")
+
+        // Id da relação → caminho da imagem dentro do zip.
+        val rels = HashMap<String, String>()
+        if (sink != null) {
+            files["word/_rels/document.xml.rels"]?.let { relXml ->
+                scan(String(relXml, Charsets.UTF_8), lower = false, onTag = { t ->
+                    if (t.name == "Relationship" && !t.closing && t.attr("TargetMode") != "External") {
+                        val id = t.attr("Id")
+                        val target = t.attr("Target")
+                        if (id != null && target != null) rels[id] = resolvePath("word/", target)
+                    }
+                }, onText = {})
+            }
+        }
+        val pending = ArrayList<Int>()
+        val pendingPaths = HashSet<String>()
+        fun addImage(relId: String?) {
+            if (sink == null || relId == null) return
+            val path = rels[relId] ?: return
+            if (!pendingPaths.add(path)) return
+            val data = files[path] ?: return
+            sink.add(data)?.let { pending += it }
+        }
+        fun flushImages(into: StringBuilder) {
+            for (i in pending) into.append(IMAGE_MARK).append(i).append('\n')
+            pending.clear()
+            pendingPaths.clear()
+        }
 
         val out = StringBuilder()
         val para = StringBuilder()
@@ -251,9 +348,14 @@ object DocParsers {
                         }
                         heading && text.isNotBlank() -> out.append(HEADING_MARK).append(text).append('\n')
                         bullet && text.isNotBlank() -> out.append("• ").append(text).append('\n')
+                        text.isEmpty() && tableDepth == 0 && pending.isNotEmpty() -> {} // parágrafo só com imagem
                         else -> out.append(text).append('\n')
                     }
+                    // Imagens de parágrafos fora de tabela entram logo depois do texto; as de tabela, depois da tabela.
+                    if (tableDepth == 0) flushImages(out)
                 }
+                "a:blip" -> addImage(t.attr("r:embed"))
+                "v:imagedata" -> addImage(t.attr("r:id"))
                 "w:pStyle" -> {
                     val v = t.attr("w:val").orEmpty().lowercase()
                     if (Regex("^(heading|ttulo|t[ií]tulo|title|subtitle|subt[ií]tulo|subttulo)").containsMatchIn(v)) heading = true
@@ -264,7 +366,10 @@ object DocParsers {
                 "w:br", "w:cr" -> if (t.attr("w:type") != "page") para.append('\n')
                 "w:tbl" -> if (t.closing) {
                     tableDepth = maxOf(0, tableDepth - 1)
-                    if (tableDepth == 0) out.append('\n')
+                    if (tableDepth == 0) {
+                        out.append('\n')
+                        flushImages(out)
+                    }
                 } else {
                     tableDepth++
                 }
@@ -285,12 +390,15 @@ object DocParsers {
 
     // ---------- ODT ----------
 
-    fun odt(bytes: ByteArray): String {
-        val xml = try {
-            zipEntry(bytes, "content.xml")
+    internal fun odt(bytes: ByteArray, sink: ImageSink? = null): String {
+        val files = try {
+            zipEntries(bytes) { it == "content.xml" || (sink != null && isImageName(it)) }
         } catch (e: Exception) {
-            null
-        } ?: throw DocException("Este arquivo não parece um .odt válido.")
+            emptyMap()
+        }
+        val xml = files["content.xml"]?.let { String(it, Charsets.UTF_8) }
+            ?: throw DocException("Este arquivo não parece um .odt válido.")
+        val pending = ArrayList<Int>()
 
         val out = StringBuilder()
         val para = StringBuilder()
@@ -322,8 +430,21 @@ object DocParsers {
                             }
                             heading && text.isNotBlank() -> out.append(HEADING_MARK).append(text).append('\n')
                             listDepth > 0 && text.isNotBlank() -> out.append("• ").append(text).append('\n')
+                            text.isEmpty() && inTable == 0 && pending.isNotEmpty() -> {} // parágrafo só com imagem
                             else -> out.append(text).append('\n')
                         }
+                        if (inTable == 0) {
+                            for (i in pending) out.append(IMAGE_MARK).append(i).append('\n')
+                            pending.clear()
+                        }
+                    }
+                }
+                "draw:image" -> if (!t.closing && sink != null) {
+                    val href = t.attr("xlink:href")
+                    val data = href?.let { files[resolvePath("", it)] }
+                    val idx = data?.let { sink.add(it) }
+                    if (idx != null) {
+                        if (inPara > 0 || inTable > 0) pending += idx else out.append(IMAGE_MARK).append(idx).append('\n')
                     }
                 }
                 "text:list" -> listDepth = if (t.closing) maxOf(0, listDepth - 1) else listDepth + 1
@@ -332,7 +453,11 @@ object DocParsers {
                 "text:s" -> if (inPara > 0) para.append(" ".repeat(t.attr("text:c")?.toIntOrNull() ?: 1))
                 "table:table" -> if (t.closing) {
                     inTable = maxOf(0, inTable - 1)
-                    if (inTable == 0) out.append('\n')
+                    if (inTable == 0) {
+                        out.append('\n')
+                        for (i in pending) out.append(IMAGE_MARK).append(i).append('\n')
+                        pending.clear()
+                    }
                 } else {
                     inTable++
                 }
@@ -359,7 +484,8 @@ object DocParsers {
     )
     private val htmlHeadings = setOf("h1", "h2", "h3", "h4", "h5", "h6")
 
-    fun html(source: String): String {
+    /** [image] recebe o endereço de cada imagem (src) e devolve o número dela na lista de imagens, ou null para ignorar. */
+    fun html(source: String, image: ((String) -> Int?)? = null): String {
         val out = StringBuilder()
         var skip = 0
         var heading = 0
@@ -370,6 +496,12 @@ object DocParsers {
                 return@scan
             }
             if (skip > 0) return@scan
+            if (image != null && !t.closing && (name == "img" || name == "image")) {
+                val src = t.attr("src") ?: t.attr("xlink:href") ?: t.attr("href")
+                val idx = src?.let { image(it) }
+                if (idx != null) out.append('\n').append(IMAGE_MARK).append(idx).append('\n')
+                return@scan
+            }
             if (name in htmlHeadings) {
                 if (!t.closing) {
                     out.append('\n').append(HEADING_MARK)

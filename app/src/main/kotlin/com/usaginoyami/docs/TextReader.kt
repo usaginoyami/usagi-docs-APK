@@ -1,6 +1,12 @@
 package com.usaginoyami.docs
 
+import android.graphics.BitmapFactory
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.runtime.produceState
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -75,7 +81,7 @@ fun TextReader(doc: Opened.Text, onBack: () -> Unit) {
             matches = emptyList()
         } else {
             delay(250)
-            matches = withContext(Dispatchers.Default) { DocParsers.findMatches(doc.lines, query) }
+            matches = withContext(Dispatchers.Default) { DocParsers.findMatches(doc.lines.map { if (it.startsWith(IMAGE_MARK)) "" else it }, query) }
             current = 0
         }
     }
@@ -142,6 +148,11 @@ fun TextReader(doc: Opened.Text, onBack: () -> Unit) {
                     contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 40.dp),
                 ) {
                     itemsIndexed(doc.lines) { index, raw ->
+                        if (raw.startsWith(IMAGE_MARK)) {
+                            val data = raw.substring(1).trim().toIntOrNull()?.let { doc.images.getOrNull(it) }
+                            if (data != null) InlineImage(data)
+                            return@itemsIndexed
+                        }
                         LineText(
                             raw = raw,
                             fontSp = fontSp,
@@ -156,6 +167,34 @@ fun TextReader(doc: Opened.Text, onBack: () -> Unit) {
                 }
             }
         }
+    }
+}
+
+/** Imagem do documento, reduzida na leitura para não estourar a memória. */
+@Composable
+private fun InlineImage(data: ByteArray) {
+    val bmp by produceState<ImageBitmap?>(null, data) {
+        value = withContext(Dispatchers.Default) {
+            try {
+                val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                BitmapFactory.decodeByteArray(data, 0, data.size, bounds)
+                var sample = 1
+                while (bounds.outWidth / sample > 1600 || bounds.outHeight / sample > 1600) sample *= 2
+                BitmapFactory.decodeByteArray(data, 0, data.size, BitmapFactory.Options().apply { inSampleSize = sample })?.asImageBitmap()
+            } catch (e: Exception) {
+                null
+            } catch (e: OutOfMemoryError) {
+                null
+            }
+        }
+    }
+    bmp?.let {
+        Image(
+            bitmap = it,
+            contentDescription = "Imagem do documento",
+            contentScale = ContentScale.Fit,
+            modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp),
+        )
     }
 }
 

@@ -1,6 +1,12 @@
 package com.usaginoyami.docs
 
+import android.Manifest
 import android.content.Intent
+import android.content.pm.PackageManager
+import android.net.Uri
+import android.os.Build
+import android.os.Environment
+import android.provider.Settings
 import android.graphics.Color
 import android.os.Bundle
 import androidx.activity.ComponentActivity
@@ -32,6 +38,32 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    private val permission = registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        vm.refreshShelf(granted)
+    }
+
+    private fun hasFilesAccess(): Boolean =
+        if (Build.VERSION.SDK_INT >= 30) Environment.isExternalStorageManager()
+        else checkSelfPermission(Manifest.permission.READ_EXTERNAL_STORAGE) == PackageManager.PERMISSION_GRANTED
+
+    private fun askFilesAccess() {
+        if (Build.VERSION.SDK_INT >= 30) {
+            try {
+                startActivity(Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION, Uri.parse("package:$packageName")))
+            } catch (e: Exception) {
+                startActivity(Intent(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION))
+            }
+        } else {
+            permission.launch(Manifest.permission.READ_EXTERNAL_STORAGE)
+        }
+    }
+
+    // Ao voltar da tela de permissão (ou de outro app), atualiza a prateleira.
+    override fun onResume() {
+        super.onResume()
+        vm.refreshShelf(hasFilesAccess())
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge(
@@ -47,6 +79,7 @@ class MainActivity : ComponentActivity() {
                     vm = vm,
                     onPick = { picker.launch(arrayOf("*/*")) },
                     onCyclePalette = { paletteIndex = (paletteIndex + 1) % UsagiPalettes.all.size },
+                    onAskAccess = ::askFilesAccess,
                 )
             }
         }

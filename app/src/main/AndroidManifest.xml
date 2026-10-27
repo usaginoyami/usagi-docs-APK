@@ -1,10 +1,14 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
 
-    <!-- Sem permissões: os arquivos chegam pelo seletor do Android ou por "Abrir com". Sem internet. -->
+    <!-- Sem internet. Os arquivos chegam pelo seletor do Android, por "Abrir com" ou pela prateleira,
+         que lista os documentos do celular e por isso pede acesso a todos os arquivos (opcional: sem ele o app funciona como antes). -->
+    <uses-permission android:name="android.permission.MANAGE_EXTERNAL_STORAGE" />
+    <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" android:maxSdkVersion="29" />
 
     <application
         android:allowBackup="true"
+        android:requestLegacyExternalStorage="true"
         android:icon="@mipmap/ic_launcher"
         android:roundIcon="@mipmap/ic_launcher_round"
         android:label="Usagi Docs"
@@ -34,6 +38,10 @@
                 <data android:mimeType="application/rtf" />
                 <data android:mimeType="application/json" />
                 <data android:mimeType="application/xml" />
+                <data android:mimeType="application/epub+zip" />
+                <data android:mimeType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" />
+                <data android:mimeType="application/vnd.oasis.opendocument.spreadsheet" />
+                <data android:mimeType="text/csv" />
             </intent-filter>
         </activity>
     </application>

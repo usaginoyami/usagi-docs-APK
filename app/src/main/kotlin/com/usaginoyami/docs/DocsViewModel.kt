@@ -2,6 +2,7 @@ package com.usaginoyami.docs
 
 import android.app.Application
 import android.net.Uri
+import android.os.Environment
 import android.provider.OpenableColumns
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -16,7 +17,15 @@ import kotlinx.coroutines.withContext
 sealed interface Opened {
     val name: String
 
-    class Text(override val name: String, val kind: DocKind, val lines: List<String>, val note: String?) : Opened
+    class Text(
+        override val name: String,
+        val kind: DocKind,
+        val lines: List<String>,
+        val note: String?,
+        val images: List<ByteArray> = emptyList(),
+    ) : Opened
+
+    class Table(override val name: String, val sheets: List<Sheet>, val note: String?) : Opened
 
     class Pdf(override val name: String, val uri: Uri) : Opened
 }
@@ -24,6 +33,7 @@ sealed interface Opened {
 class DocsViewModel(app: Application) : AndroidViewModel(app) {
 
     val recents = RecentStore(app)
+    val progress = ProgressStore(app)
 
     var opened by mutableStateOf<Opened?>(null)
         private set
@@ -33,6 +43,37 @@ class DocsViewModel(app: Application) : AndroidViewModel(app) {
 
     var error by mutableStateOf<String?>(null)
         private set
+
+    /** Prateleira: documentos achados no celular (precisa do acesso a todos os arquivos). */
+    var shelf by mutableStateOf<List<ShelfDoc>>(emptyList())
+        private set
+
+    var shelfAccess by mutableStateOf(false)
+        private set
+
+    var shelfScanning by mutableStateOf(false)
+        private set
+
+    fun refreshShelf(hasAccess: Boolean) {
+        shelfAccess = hasAccess
+        if (!hasAccess) {
+            shelf = emptyList()
+            return
+        }
+        if (shelfScanning) return
+        viewModelScope.launch {
+            shelfScanning = true
+            try {
+                shelf = withContext(Dispatchers.IO) { Shelf.scan(Environment.getExternalStorageDirectory()) }
+            } catch (e: Exception) {
+                // sem acesso de verdade: mantém o que já tinha
+            } finally {
+                shelfScanning = false
+            }
+        }
+    }
+
+    fun openFile(path: String) = open(Uri.fromFile(java.io.File(path)))
 
     fun close() {
         opened = null
@@ -59,16 +100,28 @@ class DocsViewModel(app: Application) : AndroidViewModel(app) {
                         opened = Opened.Pdf(name, uri)
                         recents.add(RecentDoc(uri.toString(), name, kind, System.currentTimeMillis()))
                     }
+                    DocKind.SHEET -> {
+                        if (name.lowercase().endsWith(".xls")) throw DocException("Planilha .xls antiga: abra no Excel e salve como .xlsx.")
+                        val (bytes, truncated) = withContext(Dispatchers.IO) { readBytes(uri, TABLE_LIMIT) }
+                        if (truncated) throw DocException("Planilha grande demais para abrir (mais de ${TABLE_LIMIT / 1_000_000} MB).")
+                        val sheets = withContext(Dispatchers.Default) { SheetParsers.parse(name, bytes) }
+                        val cut = sheets.any { it.truncated }
+                        val note = if (cut) "Mostrando só o começo: até ${SheetParsers.MAX_ROWS} linhas e ${SheetParsers.MAX_COLS} colunas por aba." else null
+                        opened = Opened.Table(name, sheets, note)
+                        recents.add(RecentDoc(uri.toString(), name, kind, System.currentTimeMillis()))
+                    }
                     else -> {
                         val limit = if (kind == DocKind.TEXT || kind == DocKind.HTML || kind == DocKind.RTF) TEXT_LIMIT else OFFICE_LIMIT
                         val (bytes, truncated) = withContext(Dispatchers.IO) { readBytes(uri, limit) }
                         if (truncated && kind != DocKind.TEXT) throw DocException("Arquivo grande demais para abrir (mais de ${limit / 1_000_000} MB).")
-                        val text = withContext(Dispatchers.Default) { DocParsers.extract(kind, bytes, name) }
+                        val rich = withContext(Dispatchers.Default) { DocParsers.extractRich(kind, bytes, name) }
+                        val text = rich.text
                         val notes = ArrayList<String>()
                         if (truncated) notes += "Mostrando só o começo do arquivo (${limit / 1_000_000} MB)."
                         if (kind == DocKind.DOC) notes += "Arquivo .doc antigo: mostramos o texto, sem fotos nem formatação."
-                        if (kind == DocKind.DOCX || kind == DocKind.ODT || kind == DocKind.RTF) notes += "Mostramos o texto; imagens e formatação não aparecem."
-                        opened = Opened.Text(name, kind, text.split('\n'), notes.firstOrNull())
+                        if (kind == DocKind.RTF) notes += "Mostramos o texto; imagens e formatação não aparecem."
+                        if (kind == DocKind.DOCX || kind == DocKind.ODT || kind == DocKind.EPUB) notes += "Mostramos texto e imagens; a formatação e as tabelas ficam simplificadas."
+                        opened = Opened.Text(name, kind, text.split('\n'), notes.firstOrNull(), rich.images)
                         recents.add(RecentDoc(uri.toString(), name, kind, System.currentTimeMillis()))
                     }
                 }
@@ -131,5 +184,6 @@ class DocsViewModel(app: Application) : AndroidViewModel(app) {
     private companion object {
         const val TEXT_LIMIT = 10_000_000
         const val OFFICE_LIMIT = 40_000_000
+        const val TABLE_LIMIT = 40_000_000
     }
 }

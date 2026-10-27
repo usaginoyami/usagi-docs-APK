@@ -17,11 +17,19 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.items as gridItems
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -39,15 +47,16 @@ import java.time.Instant
 import java.time.ZoneId
 
 @Composable
-fun DocsApp(vm: DocsViewModel, onPick: () -> Unit, onCyclePalette: () -> Unit) {
+fun DocsApp(vm: DocsViewModel, onPick: () -> Unit, onCyclePalette: () -> Unit, onAskAccess: () -> Unit) {
     val opened = vm.opened
     BackHandler(enabled = opened != null) { vm.close() }
 
     Box(Modifier.fillMaxSize().background(UsagiColors.Background)) {
         when (opened) {
             is Opened.Text -> TextReader(opened, onBack = vm::close)
-            is Opened.Pdf -> PdfReader(opened, onBack = vm::close)
-            null -> Home(vm, onPick, onCyclePalette)
+            is Opened.Table -> SheetReader(opened, onBack = vm::close)
+            is Opened.Pdf -> PdfReader(opened, vm.progress, onBack = vm::close)
+            null -> Home(vm, onPick, onCyclePalette, onAskAccess)
         }
         if (vm.loading) {
             Box(Modifier.fillMaxSize().background(UsagiColors.Background.copy(alpha = 0.7f)), contentAlignment = Alignment.Center) {
@@ -79,12 +88,24 @@ private fun emojiFor(kind: DocKind) = when (kind) {
     DocKind.PDF -> "📕"
     DocKind.DOC, DocKind.DOCX, DocKind.ODT, DocKind.RTF -> "📘"
     DocKind.HTML -> "🌐"
+    DocKind.SHEET -> "📊"
+    DocKind.EPUB -> "📗"
     else -> "📄"
 }
 
+private fun emojiFor(tab: ShelfTab) = when (tab) {
+    ShelfTab.PDF -> "📕"
+    ShelfTab.TEXT -> "📘"
+    ShelfTab.SHEET -> "📊"
+    ShelfTab.BOOK -> "📗"
+    ShelfTab.ALL -> "📄"
+}
+
 @Composable
-private fun Home(vm: DocsViewModel, onPick: () -> Unit, onCyclePalette: () -> Unit) {
-    val recents = vm.recents.items
+private fun Home(vm: DocsViewModel, onPick: () -> Unit, onCyclePalette: () -> Unit, onAskAccess: () -> Unit) {
+    // 0 = Recentes; 1.. = abas da prateleira (Tudo, PDF, Textos, Planilhas, Livros)
+    var tab by rememberSaveable { mutableIntStateOf(0) }
+    val palette = LocalUsagiPalette.current
     Column(Modifier.fillMaxSize().statusBarsPadding()) {
         Row(Modifier.fillMaxWidth().padding(start = 16.dp, end = 8.dp, top = 6.dp, bottom = 2.dp), verticalAlignment = Alignment.CenterVertically) {
             Image(
@@ -106,54 +127,152 @@ private fun Home(vm: DocsViewModel, onPick: () -> Unit, onCyclePalette: () -> Un
                 modifier = Modifier.clip(RoundedCornerShape(10.dp)).clickable(onClick = onCyclePalette).padding(horizontal = 12.dp, vertical = 8.dp),
             )
         }
-        Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
             UsagiChip("ABRIR ARQUIVO", onPick)
             Text(
-                "PDF, DOCX, DOC, ODT, RTF, TXT, HTML, MD, CSV, JSON… Também funciona em “Abrir com” nos outros apps.",
+                "PDF, DOCX, ODT, EPUB, planilhas, TXT…",
                 color = UsagiColors.Silver.copy(alpha = 0.6f),
                 fontSize = 12.sp,
+                modifier = Modifier.padding(start = 12.dp),
             )
         }
-        if (recents.isEmpty()) {
-            Box(Modifier.fillMaxSize().padding(32.dp), contentAlignment = Alignment.Center) {
-                Text("Os arquivos que você abrir aparecem aqui.", color = UsagiColors.Silver.copy(alpha = 0.7f), fontSize = 15.sp, textAlign = TextAlign.Center)
-            }
-        } else {
-            Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-                Text("Recentes", color = LocalUsagiPalette.current.glow, fontSize = 14.sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
+
+        val labels = listOf("Recentes") + ShelfTab.values().map { t ->
+            if (!vm.shelfAccess) t.label else "${t.label} ${Shelf.filter(vm.shelf, t).size}"
+        }
+        LazyRow(contentPadding = PaddingValues(horizontal = 12.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            items(labels.size) { i ->
+                val selected = i == tab
+                val shape = RoundedCornerShape(50)
                 Text(
-                    "LIMPAR",
-                    color = UsagiColors.Silver.copy(alpha = 0.6f),
-                    fontSize = 12.sp,
-                    modifier = Modifier.clickable { vm.recents.clear() }.padding(8.dp),
+                    labels[i],
+                    color = UsagiColors.Silver,
+                    fontSize = 13.sp,
+                    fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal,
+                    modifier = Modifier
+                        .clip(shape)
+                        .background(if (selected) palette.accent else UsagiColors.Surface)
+                        .border(1.dp, palette.accent.copy(alpha = if (selected) 1f else 0.45f), shape)
+                        .clickable { tab = i }
+                        .padding(horizontal = 14.dp, vertical = 7.dp),
                 )
             }
-            LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 24.dp)) {
-                items(recents, key = { it.uri }) { doc ->
-                    Row(
-                        Modifier
-                            .fillMaxWidth()
-                            .clickable { vm.open(Uri.parse(doc.uri)) }
-                            .padding(horizontal = 16.dp, vertical = 10.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Text(emojiFor(doc.kind), fontSize = 26.sp)
-                        Column(Modifier.weight(1f).padding(horizontal = 12.dp)) {
-                            Text(doc.name, color = UsagiColors.Silver, fontSize = 15.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            Text(
-                                formatWhen(doc.openedMs),
-                                color = UsagiColors.Silver.copy(alpha = 0.55f),
-                                fontSize = 12.sp,
-                            )
-                        }
-                        Text(
-                            "✕",
-                            color = UsagiColors.Silver.copy(alpha = 0.6f),
-                            fontSize = 16.sp,
-                            modifier = Modifier.clickable { vm.recents.remove(doc.uri) }.padding(10.dp),
-                        )
-                    }
+        }
+
+        if (tab == 0) {
+            RecentsList(vm)
+        } else {
+            ShelfGrid(vm, ShelfTab.values()[tab - 1], onAskAccess)
+        }
+    }
+}
+
+@Composable
+private fun RecentsList(vm: DocsViewModel) {
+    val recents = vm.recents.items
+    if (recents.isEmpty()) {
+        Box(Modifier.fillMaxSize().padding(32.dp), contentAlignment = Alignment.Center) {
+            Text("Os arquivos que você abrir aparecem aqui.", color = UsagiColors.Silver.copy(alpha = 0.7f), fontSize = 15.sp, textAlign = TextAlign.Center)
+        }
+        return
+    }
+    Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+        Text("Recentes", color = LocalUsagiPalette.current.glow, fontSize = 14.sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
+        Text(
+            "LIMPAR",
+            color = UsagiColors.Silver.copy(alpha = 0.6f),
+            fontSize = 12.sp,
+            modifier = Modifier.clickable { vm.recents.clear() }.padding(8.dp),
+        )
+    }
+    LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 24.dp)) {
+        items(recents, key = { it.uri }) { doc ->
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .clickable { vm.open(Uri.parse(doc.uri)) }
+                    .padding(horizontal = 16.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(emojiFor(doc.kind), fontSize = 26.sp)
+                Column(Modifier.weight(1f).padding(horizontal = 12.dp)) {
+                    Text(doc.name, color = UsagiColors.Silver, fontSize = 15.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text(
+                        formatWhen(doc.openedMs),
+                        color = UsagiColors.Silver.copy(alpha = 0.55f),
+                        fontSize = 12.sp,
+                    )
                 }
+                Text(
+                    "✕",
+                    color = UsagiColors.Silver.copy(alpha = 0.6f),
+                    fontSize = 16.sp,
+                    modifier = Modifier.clickable { vm.recents.remove(doc.uri) }.padding(10.dp),
+                )
+            }
+        }
+    }
+}
+
+/** Prateleira: grade com os documentos do celular, do mais novo para o mais velho. */
+@Composable
+private fun ShelfGrid(vm: DocsViewModel, tab: ShelfTab, onAskAccess: () -> Unit) {
+    val palette = LocalUsagiPalette.current
+    if (!vm.shelfAccess) {
+        Column(
+            Modifier.fillMaxSize().padding(32.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(14.dp, Alignment.CenterVertically),
+        ) {
+            Text("📚", fontSize = 40.sp)
+            Text(
+                "Para mostrar os documentos do celular aqui, o Usagi Docs precisa de acesso aos arquivos. Ele só lê, nada sai do aparelho.",
+                color = UsagiColors.Silver.copy(alpha = 0.8f),
+                fontSize = 14.sp,
+                textAlign = TextAlign.Center,
+            )
+            UsagiChip("DAR ACESSO", onAskAccess)
+        }
+        return
+    }
+    val docs = Shelf.filter(vm.shelf, tab)
+    if (docs.isEmpty()) {
+        Hint(if (vm.shelfScanning) "Procurando documentos…" else "Nenhum documento encontrado nesta aba.")
+        return
+    }
+    LazyVerticalGrid(
+        columns = GridCells.Fixed(3),
+        modifier = Modifier.fillMaxSize(),
+        contentPadding = PaddingValues(start = 12.dp, end = 12.dp, top = 10.dp, bottom = 24.dp),
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        gridItems(docs, key = { it.path }) { doc ->
+            val shape = RoundedCornerShape(14.dp)
+            Column(
+                Modifier
+                    .clip(shape)
+                    .background(UsagiColors.Surface)
+                    .border(1.dp, palette.accent.copy(alpha = 0.45f), shape)
+                    .clickable { vm.openFile(doc.path) }
+                    .padding(10.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+            ) {
+                Text(emojiFor(doc.tab), fontSize = 32.sp)
+                Text(
+                    doc.name,
+                    color = UsagiColors.Silver,
+                    fontSize = 12.sp,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                    textAlign = TextAlign.Center,
+                    modifier = Modifier.padding(top = 6.dp),
+                )
+                Text(
+                    Shelf.sizeLabel(doc.size),
+                    color = UsagiColors.Silver.copy(alpha = 0.5f),
+                    fontSize = 11.sp,
+                )
             }
         }
     }

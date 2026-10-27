@@ -11,7 +11,8 @@ class DocParsersTest {
         assertEquals(DocKind.PDF, DocParsers.kindOf("a.PDF", null))
         assertEquals(DocKind.DOCX, DocParsers.kindOf("a.docx", null))
         assertEquals(DocKind.DOC, DocParsers.kindOf("a.doc", null))
-        assertEquals(DocKind.TEXT, DocParsers.kindOf("a.csv", null))
+        assertEquals(DocKind.SHEET, DocParsers.kindOf("a.csv", null))
+        assertEquals(DocKind.TEXT, DocParsers.kindOf("a.json", null))
         assertEquals(DocKind.TEXT, DocParsers.kindOf("semextensao", "text/plain"))
         assertEquals(DocKind.UNKNOWN, DocParsers.kindOf("a.bin", "application/octet-stream"))
     }
