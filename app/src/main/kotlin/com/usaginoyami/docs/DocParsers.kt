@@ -233,25 +233,31 @@ object DocParsers {
 
     private fun cp(code: Int): String = if (code in 1..0x10FFFF) String(Character.toChars(code)) else ""
 
-    /** Lê as entradas do zip aceitas por [wanted]; ignora as maiores que [maxEntry] bytes. */
+    /** Lê as entradas aceitas por [wanted] sem permitir expansão excessiva do arquivo ZIP. */
     internal fun zipEntries(bytes: ByteArray, maxEntry: Int = 40_000_000, wanted: (String) -> Boolean): Map<String, ByteArray> {
         val out = LinkedHashMap<String, ByteArray>()
+        var entryCount = 0
+        var totalBytes = 0L
         ZipInputStream(ByteArrayInputStream(bytes)).use { zip ->
+            val chunk = ByteArray(64 * 1024)
             while (true) {
                 val entry = zip.nextEntry ?: break
-                if (entry.isDirectory || !wanted(entry.name)) continue
-                val buf = java.io.ByteArrayOutputStream()
-                val chunk = ByteArray(64 * 1024)
-                var total = 0
+                if (++entryCount > 10_000) throw java.io.IOException("ZIP com entradas demais")
+                if (entry.isDirectory) continue
+                val keep = wanted(entry.name)
+                val buf = if (keep) java.io.ByteArrayOutputStream() else null
+                var entryBytes = 0
                 var tooBig = false
                 while (true) {
                     val n = zip.read(chunk)
                     if (n < 0) break
-                    total += n
-                    if (total > maxEntry) { tooBig = true; break }
-                    buf.write(chunk, 0, n)
+                    entryBytes += n
+                    totalBytes += n
+                    if (totalBytes > 64_000_000L) throw java.io.IOException("Conteúdo do ZIP excede 64 MB")
+                    if (entryBytes > maxEntry) tooBig = true
+                    if (keep && !tooBig) buf!!.write(chunk, 0, n)
                 }
-                if (!tooBig) out[entry.name] = buf.toByteArray()
+                if (keep && !tooBig) out[entry.name] = buf!!.toByteArray()
             }
         }
         return out
