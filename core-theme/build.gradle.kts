@@ -25,7 +25,7 @@ android {
 }
 
 dependencies {
-    api(platform("androidx.compose:compose-bom:2024.12.01"))
+    api(platform("androidx.compose:compose-bom:2026.11.01"))
     api("androidx.compose.ui:ui")
     api("androidx.compose.foundation:foundation")
     api("androidx.compose.material3:material3")
